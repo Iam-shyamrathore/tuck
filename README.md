@@ -15,10 +15,17 @@ A tiny, open-source shelf that lives in your MacBook's notch.
 
 ## Install
 
-### Homebrew (recommended — no Gatekeeper prompt)
+### One-line Terminal install (recommended — no Gatekeeper prompt)
 
 ```bash
-brew tap iam-shyamrathore/tap && brew install --cask --no-quarantine tuck
+curl -fsSL https://tuck.shyam.codes/install.sh | sh
+```
+
+### Homebrew
+
+```bash
+brew tap iam-shyamrathore/tap && brew install --cask tuck
+xattr -dr com.apple.quarantine /Applications/Tuck.app
 ```
 
 *(On Homebrew 7+, run `brew trust iam-shyamrathore/tap` once if prompted.)*

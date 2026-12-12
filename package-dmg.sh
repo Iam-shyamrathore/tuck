@@ -92,6 +92,11 @@ ditto -c -k --keepParent "$APP" "$ZIP_OUT"
   shasum -a 256 Tuck.dmg Tuck.zip > SHA256SUMS.txt
 )
 
+if [ -f "$OUT_DIR/../install.sh" ]; then
+  DMG_SHA="$(awk '/Tuck\.dmg$/ {print $1}' "$OUT_DIR/SHA256SUMS.txt")"
+  sed -i '' "s|^SHA=\".*\"|SHA=\"$DMG_SHA\"|" "$OUT_DIR/../install.sh"
+fi
+
 echo "packaged $DMG_OUT ($(du -h "$DMG_OUT" | awk '{print $1}'))"
 echo "packaged $ZIP_OUT ($(du -h "$ZIP_OUT" | awk '{print $1}'))"
 cat "$OUT_DIR/SHA256SUMS.txt"
