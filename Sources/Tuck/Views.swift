@@ -44,7 +44,7 @@ struct NotchRoot: View {
 
     var body: some View {
         let size = m.expanded ? AppModel.expandedSize : m.collapsedSize
-        let shape = NotchShape(topR: m.expanded ? 14 : 6, botR: m.expanded ? 30 : 12)
+        let shape = NotchShape(topR: m.expanded ? 14 : 6, botR: m.expanded ? 30 : 10)
         ZStack(alignment: .top) {
             if m.expanded {
                 ExpandedView(m: m)
@@ -52,18 +52,28 @@ struct NotchRoot: View {
             } else if focus.running {
                 CollapsedFocus(focus: focus, notch: m.notch)
                     .transition(.opacity)
-            } else {
-                CollapsedIdle(shelf: m.shelf, notch: m.notch)
-                    .transition(.opacity)
             }
         }
         .frame(width: size.width, height: size.height, alignment: .top)
         .background(Color.black)
         .clipShape(shape)
         .overlay(
-            shape.stroke(Color.white.opacity(m.expanded ? 0.08 : 0.16), lineWidth: 1)
+            shape.stroke(
+                m.expanded
+                    ? AnyShapeStyle(Color.white.opacity(0.08))
+                    : AnyShapeStyle(LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .white.opacity(0.18), location: 0.45),
+                            .init(color: accent.opacity(0.65), location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )),
+                lineWidth: m.expanded ? 1 : 1.25
+            )
         )
-        .shadow(color: .black.opacity(m.expanded ? 0.45 : 0.25), radius: m.expanded ? 26 : 8, y: m.expanded ? 12 : 3)
+        .shadow(color: m.expanded ? .black.opacity(0.45) : accent.opacity(0.28), radius: m.expanded ? 26 : 5, y: m.expanded ? 12 : 1)
         .modifier(DropIn(m: m))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(spring, value: m.expanded)
@@ -78,52 +88,6 @@ struct DropIn: ViewModifier {
     func body(content: Content) -> some View {
         if m.isSnapshot { content }
         else { content.onDrop(of: [.fileURL, .image, .url, .plainText], isTargeted: $m.dropTargeted) { m.handleDrop($0) } }
-    }
-}
-
-struct CollapsedIdle: View {
-    @ObservedObject var shelf: ShelfStore
-    let notch: CGSize
-    var body: some View {
-        ZStack(alignment: .bottom) {
-            HStack(spacing: 0) {
-                Group {
-                    if let mascot = Mascot.image {
-                        Image(nsImage: mascot)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 15, height: 15)
-                            .opacity(0.92)
-                    } else {
-                        Circle().fill(accent.opacity(0.85)).frame(width: 6, height: 6)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                Color.clear.frame(width: notch.width)
-                Group {
-                    if shelf.items.isEmpty {
-                        Circle()
-                            .fill(accent.opacity(0.55))
-                            .frame(width: 5, height: 5)
-                    } else {
-                        Text("\(shelf.items.count)")
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundColor(accent)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .padding(.horizontal, 6)
-            .frame(height: notch.height)
-            .frame(maxHeight: .infinity, alignment: .top)
-
-            Capsule()
-                .fill(accent.opacity(0.5))
-                .frame(width: 28, height: 2)
-                .padding(.bottom, 1.5)
-        }
-        .frame(height: notch.height + 4)
     }
 }
 
