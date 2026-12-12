@@ -15,7 +15,17 @@ A tiny, open-source shelf that lives in your MacBook's notch.
 
 ## Install
 
-Download the Universal macOS 14+ installer (`Tuck.dmg`, Apple silicon & Intel) from [tuck-mu.vercel.app](https://tuck-mu.vercel.app), drag `Tuck.app` into `/Applications`, and see the [First-Launch Guide](https://tuck-mu.vercel.app/support#gatekeeper) if macOS prompts on first launch.
+### Homebrew (recommended — no Gatekeeper prompt)
+
+```bash
+brew tap iam-shyamrathore/tap && brew install --cask --no-quarantine tuck
+```
+
+*(On Homebrew 7+, run `brew trust iam-shyamrathore/tap` once if prompted.)*
+
+### Direct DMG download
+
+Download the Universal macOS 14+ installer (`Tuck.dmg`, Apple silicon & Intel) from [tuck-mu.vercel.app](https://tuck-mu.vercel.app) or [GitHub Releases](https://github.com/Iam-shyamrathore/tuck/releases), drag `Tuck.app` into `/Applications`, and see the [First-Launch Guide](https://tuck-mu.vercel.app/support#gatekeeper) if macOS prompts on first launch.
 
 ## Build from source
 
