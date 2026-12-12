@@ -2,7 +2,7 @@
 
 A tiny, open-source shelf that lives in your MacBook's notch.
 
-**Website & DMG Download:** [tuck-mu.vercel.app](https://tuck-mu.vercel.app)
+**Website & DMG Download:** [tuck.shyam.codes](https://tuck.shyam.codes)
 
 ## Features
 
@@ -25,7 +25,7 @@ brew tap iam-shyamrathore/tap && brew install --cask --no-quarantine tuck
 
 ### Direct DMG download
 
-Download the Universal macOS 14+ installer (`Tuck.dmg`, Apple silicon & Intel) from [tuck-mu.vercel.app](https://tuck-mu.vercel.app) or [GitHub Releases](https://github.com/Iam-shyamrathore/tuck/releases), drag `Tuck.app` into `/Applications`, and see the [First-Launch Guide](https://tuck-mu.vercel.app/support#gatekeeper) if macOS prompts on first launch.
+Download the Universal macOS 14+ installer (`Tuck.dmg`, Apple silicon & Intel) from [tuck.shyam.codes](https://tuck.shyam.codes) or [GitHub Releases](https://github.com/Iam-shyamrathore/tuck/releases), drag `Tuck.app` into `/Applications`, and see the [First-Launch Guide](https://tuck.shyam.codes/support#gatekeeper) if macOS prompts on first launch.
 
 ## Build from source
 
