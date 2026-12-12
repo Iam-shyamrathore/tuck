@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import SwiftUI
 
 let accent = Color(hex: 0x9DB4FF)
@@ -43,7 +44,7 @@ struct NotchRoot: View {
 
     var body: some View {
         let size = m.expanded ? AppModel.expandedSize : m.collapsedSize
-        let shape = NotchShape(topR: m.expanded ? 14 : 6, botR: m.expanded ? 30 : 10)
+        let shape = NotchShape(topR: m.expanded ? 14 : 6, botR: m.expanded ? 30 : 12)
         ZStack(alignment: .top) {
             if m.expanded {
                 ExpandedView(m: m)
@@ -51,15 +52,18 @@ struct NotchRoot: View {
             } else if focus.running {
                 CollapsedFocus(focus: focus, notch: m.notch)
                     .transition(.opacity)
+            } else {
+                CollapsedIdle(shelf: m.shelf, notch: m.notch)
+                    .transition(.opacity)
             }
         }
         .frame(width: size.width, height: size.height, alignment: .top)
         .background(Color.black)
         .clipShape(shape)
         .overlay(
-            shape.stroke(Color.white.opacity(m.expanded ? 0.06 : 0), lineWidth: 1)
+            shape.stroke(Color.white.opacity(m.expanded ? 0.08 : 0.16), lineWidth: 1)
         )
-        .shadow(color: .black.opacity(m.expanded ? 0.45 : 0), radius: 26, y: 12)
+        .shadow(color: .black.opacity(m.expanded ? 0.45 : 0.25), radius: m.expanded ? 26 : 8, y: m.expanded ? 12 : 3)
         .modifier(DropIn(m: m))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(spring, value: m.expanded)
@@ -74,6 +78,52 @@ struct DropIn: ViewModifier {
     func body(content: Content) -> some View {
         if m.isSnapshot { content }
         else { content.onDrop(of: [.fileURL, .image, .url, .plainText], isTargeted: $m.dropTargeted) { m.handleDrop($0) } }
+    }
+}
+
+struct CollapsedIdle: View {
+    @ObservedObject var shelf: ShelfStore
+    let notch: CGSize
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            HStack(spacing: 0) {
+                Group {
+                    if let mascot = Mascot.image {
+                        Image(nsImage: mascot)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 15, height: 15)
+                            .opacity(0.92)
+                    } else {
+                        Circle().fill(accent.opacity(0.85)).frame(width: 6, height: 6)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                Color.clear.frame(width: notch.width)
+                Group {
+                    if shelf.items.isEmpty {
+                        Circle()
+                            .fill(accent.opacity(0.55))
+                            .frame(width: 5, height: 5)
+                    } else {
+                        Text("\(shelf.items.count)")
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(accent)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .padding(.horizontal, 6)
+            .frame(height: notch.height)
+            .frame(maxHeight: .infinity, alignment: .top)
+
+            Capsule()
+                .fill(accent.opacity(0.5))
+                .frame(width: 28, height: 2)
+                .padding(.bottom, 1.5)
+        }
+        .frame(height: notch.height + 4)
     }
 }
 
@@ -228,12 +278,69 @@ struct ShelfView: View {
 
     var row: some View {
         HStack(alignment: .center, spacing: 20) {
-            ForEach(store.items) { ShelfTile(item: $0, store: store) }
+            ForEach(store.items) { ShelfTile(item: $0, store: store, m: m) }
         }
         .padding(.horizontal, 22)
         .padding(.top, 14)
         .padding(.bottom, 20)
         .frame(maxHeight: .infinity)
+    }
+}
+
+struct InlineVideoView: NSViewRepresentable {
+    let url: URL
+    let muted: Bool
+
+    final class PlayerView: NSView {
+        let playerLayer = AVPlayerLayer()
+        var player: AVPlayer?
+        var endObserver: NSObjectProtocol?
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            layer = playerLayer
+            playerLayer.videoGravity = .resizeAspectFill
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        func start(url: URL, muted: Bool) {
+            let item = AVPlayerItem(url: url)
+            let p = AVPlayer(playerItem: item)
+            p.isMuted = muted
+            playerLayer.player = p
+            player = p
+            endObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+            ) { [weak p] _ in
+                p?.seek(to: .zero)
+                p?.play()
+            }
+            p.play()
+        }
+
+        func stop() {
+            if let o = endObserver { NotificationCenter.default.removeObserver(o); endObserver = nil }
+            player?.pause()
+            playerLayer.player = nil
+            player = nil
+        }
+
+        deinit { stop() }
+    }
+
+    func makeNSView(context: Context) -> PlayerView {
+        let v = PlayerView()
+        v.start(url: url, muted: muted)
+        return v
+    }
+
+    func updateNSView(_ v: PlayerView, context: Context) {
+        v.player?.isMuted = muted
+    }
+
+    static func dismantleNSView(_ v: PlayerView, coordinator: ()) {
+        v.stop()
     }
 }
 
@@ -250,9 +357,12 @@ struct Tape: View {
 struct ShelfTile: View {
     let item: ShelfItem
     @ObservedObject var store: ShelfStore
+    @ObservedObject var m: AppModel
     @ObservedObject private var thumbs = Thumbs.shared
     @State private var hover = false
     @State private var copied = false
+    @State private var playing = false
+    @State private var muted = false
     private let h: CGFloat = 132
 
     var url: URL? { store.url(item) }
@@ -260,12 +370,15 @@ struct ShelfTile: View {
     var body: some View {
         content
             .overlay(alignment: .top) { if item.kind != .note { Tape().offset(y: -7) } }
-            .rotationEffect(.degrees(hover ? 0 : item.tilt))
+            .rotationEffect(.degrees(hover || playing ? 0 : item.tilt))
             .scaleEffect(hover ? 1.045 : 1)
             .shadow(color: .black.opacity(0.55), radius: hover ? 14 : 7, y: hover ? 9 : 4)
             .overlay(alignment: .topTrailing) {
                 if hover {
-                    Button { store.remove(item) } label: {
+                    Button {
+                        playing = false
+                        store.remove(item)
+                    } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 8.5, weight: .bold))
                             .foregroundColor(.white)
@@ -290,19 +403,31 @@ struct ShelfTile: View {
                 }
             }
             .onHover { h in withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { hover = h } }
+            .onChange(of: m.expanded) { _, isOpen in if !isOpen { playing = false } }
+            .onDisappear { playing = false }
             .onTapGesture(count: 2) { open() }
-            .onTapGesture { copy() }
+            .onTapGesture {
+                if item.kind == .video && playing { playing = false }
+                else { copy() }
+            }
             .onDrag { provider() }
             .contextMenu {
+                if item.kind == .video {
+                    Button(playing ? "Pause" : "Play") { playing.toggle() }
+                    Divider()
+                }
                 Button("Copy") { copy() }
                 if url != nil {
                     Button("Open") { open() }
                     Button("Show in Finder") { reveal() }
                 }
                 Divider()
-                Button("Remove") { store.remove(item) }
+                Button("Remove") {
+                    playing = false
+                    store.remove(item)
+                }
             }
-            .help(item.kind == .note ? "Click to copy · drag out" : "Click to copy · double-click to open · drag out")
+            .help(item.kind == .note ? "Click to copy · drag out" : item.kind == .video ? "Click Play to watch · click tile to copy · double-click to open · drag out" : "Click to copy · double-click to open · drag out")
     }
 
     @ViewBuilder var content: some View {
@@ -320,17 +445,43 @@ struct ShelfTile: View {
             let img = url.flatMap { thumbs.image(for: $0, kind: item.kind) }
             let w = img.map { min(230, max(88, h * $0.size.width / max(1, $0.size.height))) } ?? h
             ZStack {
-                if let img {
+                if item.kind == .video, playing, let u = url {
+                    InlineVideoView(url: u, muted: muted)
+                } else if let img {
                     Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
                 } else {
                     Color.white.opacity(0.08)
                 }
                 if item.kind == .video {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 13))
-                        .foregroundColor(.white)
-                        .frame(width: 34, height: 34)
-                        .background(Circle().fill(Color.black.opacity(0.5)))
+                    if !playing || hover {
+                        Button { playing.toggle() } label: {
+                            Image(systemName: playing ? "pause.fill" : "play.fill")
+                                .font(.system(size: 13))
+                                .foregroundColor(.white)
+                                .frame(width: 34, height: 34)
+                                .background(Circle().fill(Color.black.opacity(0.55)))
+                        }
+                        .buttonStyle(.plain)
+                        .help(playing ? "Pause" : "Play video")
+                    }
+                    if playing {
+                        VStack {
+                            Spacer()
+                            HStack {
+                                Spacer()
+                                Button { muted.toggle() } label: {
+                                    Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .frame(width: 24, height: 24)
+                                        .background(Circle().fill(Color.black.opacity(0.6)))
+                                }
+                                .buttonStyle(.plain)
+                                .padding(6)
+                                .help(muted ? "Unmute" : "Mute")
+                            }
+                        }
+                    }
                 }
             }
             .frame(width: w, height: h)
@@ -517,8 +668,10 @@ struct NotesView: View {
             }
             .padding(.top, 4)
         }
+        .padding(.leading, 8)
+        .padding(.trailing, 6)
         .padding(.top, 6)
-        .padding(.bottom, 14)
+        .padding(.bottom, 16)
     }
 }
 

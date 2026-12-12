@@ -52,7 +52,8 @@ final class AppModel: ObservableObject {
     }
 
     var collapsedSize: CGSize {
-        focus.running ? CGSize(width: notch.width + 128, height: notch.height) : notch
+        if focus.running { return CGSize(width: notch.width + 128, height: notch.height) }
+        return CGSize(width: notch.width + 56, height: notch.height + 4)
     }
 
     // MARK: drop & paste into the shelf

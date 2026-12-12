@@ -74,9 +74,9 @@ final class NotchController {
     private func tick() {
         let p = NSEvent.mouseLocation
         let f = screen.frame
-        let n = m.notch
+        let c = m.collapsedSize
         let now = Date()
-        let notchZone = CGRect(x: f.midX - n.width / 2 - 12, y: f.maxY - n.height - 6, width: n.width + 24, height: n.height + 6)
+        let notchZone = CGRect(x: f.midX - c.width / 2 - 10, y: f.maxY - c.height - 6, width: c.width + 20, height: c.height + 6)
         let e = AppModel.expandedSize
         let openZone = CGRect(x: f.midX - e.width / 2 - 14, y: f.maxY - e.height - 16, width: e.width + 28, height: e.height + 16)
 
