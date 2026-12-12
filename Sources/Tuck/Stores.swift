@@ -163,7 +163,10 @@ final class ShelfStore: ObservableObject {
     }
 
     func remove(_ it: ShelfItem) {
-        if let u = url(it) { try? FileManager.default.trashItem(at: u, resultingItemURL: nil) }
+        if let u = url(it) {
+            Thumbs.shared.evict(u)
+            try? FileManager.default.trashItem(at: u, resultingItemURL: nil)
+        }
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { items.removeAll { $0.id == it.id } }
         save()
     }
@@ -185,7 +188,7 @@ final class Thumbs: ObservableObject {
         if kind == .video {
             let gen = AVAssetImageGenerator(asset: AVURLAsset(url: url))
             gen.appliesPreferredTrackTransform = true
-            gen.maximumSize = CGSize(width: 640, height: 640)
+            gen.maximumSize = CGSize(width: 320, height: 320)
             gen.generateCGImageAsynchronously(for: CMTime(seconds: 0.4, preferredTimescale: 600)) { cg, _, _ in
                 guard let cg else { return }
                 let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
@@ -193,7 +196,7 @@ final class Thumbs: ObservableObject {
             }
         } else {
             DispatchQueue.global(qos: .userInitiated).async {
-                let img = Self.downsample(url)
+                let img = autoreleasepool { Self.downsample(url) }
                 DispatchQueue.main.async { if let img { self.cache[url] = img } }
             }
         }
@@ -202,12 +205,26 @@ final class Thumbs: ObservableObject {
 
     func preload(_ url: URL) { if let i = Self.downsample(url) { cache[url] = i } }
 
-    static func downsample(_ url: URL, max: Int = 640) -> NSImage? {
+    func evict(_ url: URL) {
+        cache.removeValue(forKey: url)
+        loading.remove(url)
+    }
+
+    /// Release decoded thumbnail bitmaps while Tuck is collapsed and idle.
+    func trim() {
+        guard !cache.isEmpty || !loading.isEmpty else { return }
+        cache.removeAll(keepingCapacity: false)
+        loading.removeAll(keepingCapacity: false)
+    }
+
+    static func downsample(_ url: URL, max: Int = 320) -> NSImage? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: max,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceShouldCache: false,
         ]
         guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
@@ -227,7 +244,12 @@ struct Clip: Identifiable, Codable, Equatable {
 
 final class ClipboardStore: ObservableObject {
     @Published var clips: [Clip] = []
-    @Published var paused = false { didSet { UserDefaults.standard.set(paused, forKey: "clipsPaused") } }
+    @Published var paused = false {
+        didSet {
+            UserDefaults.standard.set(paused, forKey: "clipsPaused")
+            if persist { paused ? stopPolling() : startPolling() }
+        }
+    }
     var folder = Paths.clips
     private let index = Paths.root.appendingPathComponent("clipboard.json")
     private var last = NSPasteboard.general.changeCount
@@ -238,9 +260,21 @@ final class ClipboardStore: ObservableObject {
         guard monitor else { persist = false; return }
         clips = loadJSON([Clip].self, index) ?? []
         paused = UserDefaults.standard.bool(forKey: "clipsPaused")
-        let t = Timer(timeInterval: 0.6, repeats: true) { [weak self] _ in self?.poll() }
+        if !paused { startPolling() }
+    }
+
+    private func startPolling() {
+        guard timer == nil else { return }
+        last = NSPasteboard.general.changeCount
+        let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in self?.poll() }
+        t.tolerance = 0.4
         RunLoop.main.add(t, forMode: .common)
         timer = t
+    }
+
+    private func stopPolling() {
+        timer?.invalidate()
+        timer = nil
     }
 
     func url(_ c: Clip) -> URL? { c.file.map { folder.appendingPathComponent($0) } }
@@ -263,10 +297,23 @@ final class ClipboardStore: ObservableObject {
             let text = String(s.prefix(20_000))
             clips.removeAll { $0.kind == .text && $0.text == text }
             push(Clip(kind: .text, text: text))
-        } else if let img = NSImage(pasteboard: pb), let png = img.pngData {
+        } else if let png = pb.data(forType: .png) {
+            saveClipImage(raw: png, isPNG: true)
+        } else if let tiff = pb.data(forType: .tiff) {
+            saveClipImage(raw: tiff, isPNG: false)
+        }
+    }
+
+    private func saveClipImage(raw: Data, isPNG: Bool) {
+        let folder = self.folder
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let pngData: Data? = autoreleasepool {
+                isPNG ? raw : NSBitmapImageRep(data: raw)?.representation(using: .png, properties: [:])
+            }
+            guard let png = pngData else { return }
             let name = UUID().uuidString + ".png"
             guard (try? png.write(to: folder.appendingPathComponent(name))) != nil else { return }
-            push(Clip(kind: .image, file: name))
+            DispatchQueue.main.async { self?.push(Clip(kind: .image, file: name)) }
         }
     }
 
@@ -278,7 +325,11 @@ final class ClipboardStore: ObservableObject {
 
     func copy(_ c: Clip) {
         if c.kind == .text { Clipboard.write(text: c.text ?? "") }
-        else if let u = url(c), let img = NSImage(contentsOf: u) { Clipboard.write(image: img) }
+        else if let u = url(c) {
+            autoreleasepool {
+                if let img = NSImage(contentsOf: u) { Clipboard.write(image: img) }
+            }
+        }
     }
 
     func remove(_ c: Clip) {
@@ -292,7 +343,12 @@ final class ClipboardStore: ObservableObject {
         save()
     }
 
-    private func drop(_ c: Clip) { if let u = url(c) { try? FileManager.default.removeItem(at: u) } }
+    private func drop(_ c: Clip) {
+        if let u = url(c) {
+            Thumbs.shared.evict(u)
+            try? FileManager.default.removeItem(at: u)
+        }
+    }
     private func save() { if persist { saveJSON(clips, index) } }
 }
 
@@ -358,6 +414,7 @@ final class FocusTimer: ObservableObject {
         paused = nil
         timer?.invalidate()
         let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.tick() }
+        t.tolerance = 0.2
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }

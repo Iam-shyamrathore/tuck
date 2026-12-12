@@ -6,8 +6,10 @@ let accent = Color(hex: 0x9DB4FF)
 
 /// Tuck, the fluffy mascot (made with open-bot-avatar), bundled as Mascot.png.
 enum Mascot {
-    static let image: NSImage? = Bundle.main.image(forResource: "Mascot")
-        ?? NSImage(contentsOfFile: FileManager.default.currentDirectoryPath + "/Mascot.png")
+    static var image: NSImage? {
+        Bundle.main.image(forResource: "Mascot")
+            ?? NSImage(contentsOfFile: FileManager.default.currentDirectoryPath + "/Mascot.png")
+    }
 }
 private let spring = Animation.spring(response: 0.42, dampingFraction: 0.8)
 
@@ -540,6 +542,7 @@ struct ClipCard: View {
     let clip: Clip
     @ObservedObject var store: ClipboardStore
     @ObservedObject var m: AppModel
+    @ObservedObject private var thumbs = Thumbs.shared
     @State private var hover = false
     @State private var copied = false
 
@@ -552,7 +555,7 @@ struct ClipCard: View {
                     .foregroundColor(.white.opacity(0.88))
                     .lineLimit(6)
                     .padding(11)
-            } else if let u = store.url(clip), let img = NSImage(contentsOf: u) {
+            } else if let u = store.url(clip), let img = thumbs.image(for: u, kind: .image) {
                 Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
                     .frame(width: 150, height: 128).clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 12))

@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import Combine
 import ServiceManagement
 import SwiftUI
 
@@ -14,8 +15,13 @@ final class NotchController {
     let m: AppModel
     private var panel: NotchPanel!
     private var screen: NSScreen!
-    private var poll: Timer?
-    private var hoverSince: Date?
+    private var openPoll: Timer?
+    private var globalMonitor: Any?
+    private var hoverWork: DispatchWorkItem?
+    private var shrinkWork: DispatchWorkItem?
+    private var trimWork: DispatchWorkItem?
+    private var focusSub: AnyCancellable?
+    private var expanding = false
     private var lastInside = Date()
     private var peekUntil: Date?
 
@@ -39,9 +45,18 @@ final class NotchController {
 
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.place() }
 
-        let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.tick() }
-        RunLoop.main.add(t, forMode: .common) // keeps running while a file is dragged
-        poll = t
+        // Event-driven hover detection while collapsed (zero wakeups when mouse is still).
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
+            self?.handlePointerMove()
+        }
+
+        // Resize compact collapsed window when Focus timer starts/stops.
+        focusSub = m.focus.$end.combineLatest(m.focus.$paused)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _, _ in
+                guard let self, !self.m.expanded else { return }
+                self.updatePanelFrame(expanded: false)
+            }
 
         m.focus.onFinish = { [weak self] in self?.peek(.focus) }
 
@@ -67,44 +82,127 @@ final class NotchController {
             m.notch = CGSize(width: 190, height: max(24, f.maxY - screen.visibleFrame.maxY))
             m.hasNotch = false
         }
-        let w = AppModel.windowSize
-        panel.setFrame(NSRect(x: f.midX - w.width / 2, y: f.maxY - w.height, width: w.width, height: w.height), display: true)
+        updatePanelFrame(expanded: m.expanded)
     }
 
-    private func tick() {
-        let p = NSEvent.mouseLocation
+    /// Shrink the NSPanel backing buffer to just the collapsed pill when idle (~94% less GPU/IOSurface RAM).
+    private func updatePanelFrame(expanded: Bool) {
         let f = screen.frame
-        let c = m.collapsedSize
-        let now = Date()
-        let notchZone = CGRect(x: f.midX - c.width / 2 - 10, y: f.maxY - c.height - 6, width: c.width + 20, height: c.height + 6)
-        let e = AppModel.expandedSize
-        let openZone = CGRect(x: f.midX - e.width / 2 - 14, y: f.maxY - e.height - 16, width: e.width + 28, height: e.height + 16)
-
-        if m.expanded {
-            if openZone.contains(p) { lastInside = now; peekUntil = nil; return }
-            if m.pinned || NSEvent.pressedMouseButtons & 1 != 0 { return }
-            if let pk = peekUntil, now < pk { return }
-            if now.timeIntervalSince(lastInside) > 0.3 { collapse() }
-        } else if notchZone.contains(p) {
-            if hoverSince == nil { hoverSince = now }
-            // a file being dragged opens it right away; plain hover waits a beat
-            let dragging = NSEvent.pressedMouseButtons & 1 != 0
-            if dragging || now.timeIntervalSince(hoverSince!) > 0.12 { expand() }
+        let w: CGSize
+        if expanded {
+            w = AppModel.windowSize
         } else {
-            hoverSince = nil
+            let c = m.collapsedSize
+            w = CGSize(width: c.width + 24, height: c.height + 16)
+        }
+        let target = NSRect(x: f.midX - w.width / 2, y: f.maxY - w.height, width: w.width, height: w.height)
+        if panel.frame != target {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            panel.setFrame(target, display: true)
+            panel.contentView?.layoutSubtreeIfNeeded()
+            CATransaction.commit()
         }
     }
 
-    func expand() {
+    private func notchZone() -> CGRect {
+        let f = screen.frame
+        let c = m.collapsedSize
+        return CGRect(x: f.midX - c.width / 2 - 10, y: f.maxY - c.height - 6, width: c.width + 20, height: c.height + 6)
+    }
+
+    private func handlePointerMove() {
         guard !m.expanded else { return }
-        hoverSince = nil
+        let p = NSEvent.mouseLocation
+        // Fast bail-out: ignore pointer moves below the top edge.
+        guard p.y >= screen.frame.maxY - 60 else {
+            hoverWork?.cancel()
+            hoverWork = nil
+            return
+        }
+        if notchZone().contains(p) {
+            let dragging = NSEvent.pressedMouseButtons & 1 != 0
+            if dragging {
+                hoverWork?.cancel()
+                hoverWork = nil
+                expand()
+            } else if hoverWork == nil {
+                let w = DispatchWorkItem { [weak self] in
+                    guard let self, !self.m.expanded else { return }
+                    self.hoverWork = nil
+                    if self.notchZone().contains(NSEvent.mouseLocation) { self.expand() }
+                }
+                hoverWork = w
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: w)
+            }
+        } else {
+            hoverWork?.cancel()
+            hoverWork = nil
+        }
+    }
+
+    private func openTick() {
+        guard m.expanded else { stopOpenPoll(); return }
+        let p = NSEvent.mouseLocation
+        let f = screen.frame
+        let now = Date()
+        let e = AppModel.expandedSize
+        let openZone = CGRect(x: f.midX - e.width / 2 - 14, y: f.maxY - e.height - 16, width: e.width + 28, height: e.height + 16)
+        if openZone.contains(p) { lastInside = now; peekUntil = nil; return }
+        if m.pinned || NSEvent.pressedMouseButtons & 1 != 0 { return }
+        if let pk = peekUntil, now < pk { return }
+        if now.timeIntervalSince(lastInside) > 0.3 { collapse() }
+    }
+
+    private func startOpenPoll() {
+        guard openPoll == nil else { return }
+        let t = Timer(timeInterval: 0.08, repeats: true) { [weak self] _ in self?.openTick() }
+        t.tolerance = 0.02
+        RunLoop.main.add(t, forMode: .common)
+        openPoll = t
+    }
+
+    private func stopOpenPoll() {
+        openPoll?.invalidate()
+        openPoll = nil
+    }
+
+    func expand(pinAndFocus: Bool = false) {
+        guard !m.expanded, !expanding else { return }
+        hoverWork?.cancel(); hoverWork = nil
+        shrinkWork?.cancel(); shrinkWork = nil
+        trimWork?.cancel(); trimWork = nil
         lastInside = Date()
-        panel.ignoresMouseEvents = false
-        m.expanded = true
+        let finish = { [weak self] in
+            guard let self else { return }
+            self.m.expanded = true
+            if pinAndFocus {
+                self.m.pinned = true
+                self.panel.makeKey()
+            }
+            self.startOpenPoll()
+        }
+        let needsResize = panel.frame.size != AppModel.windowSize
+        if needsResize {
+            expanding = true
+            updatePanelFrame(expanded: true)
+            panel.ignoresMouseEvents = false
+            // Let SwiftUI commit the centered collapsed geometry in the resized panel before springing open.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.expanding else { return }
+                self.expanding = false
+                finish()
+            }
+        } else {
+            panel.ignoresMouseEvents = false
+            finish()
+        }
     }
 
     func collapse() {
+        expanding = false
         guard m.expanded else { return }
+        stopOpenPoll()
         m.expanded = false
         m.pinned = false
         m.dropTargeted = false
@@ -114,13 +212,26 @@ final class NotchController {
             panel.orderOut(nil)
             panel.orderFrontRegardless()
         }
+        // Shrink the NSPanel backing store once the collapse spring settles.
+        let shrink = DispatchWorkItem { [weak self] in
+            guard let self, !self.m.expanded else { return }
+            self.updatePanelFrame(expanded: false)
+        }
+        shrinkWork = shrink
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55, execute: shrink)
+
+        // Release cached image/video thumbnails after staying idle to keep background RAM minimal.
+        let trim = DispatchWorkItem { [weak self] in
+            guard let self, !self.m.expanded else { return }
+            Thumbs.shared.trim()
+        }
+        trimWork = trim
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: trim)
     }
 
     func toggle() {
-        if m.expanded { collapse(); return }
-        expand()
-        m.pinned = true
-        panel.makeKey()
+        if m.expanded || expanding { collapse(); return }
+        expand(pinAndFocus: true)
     }
 
     func peek(_ tab: Tab) {
@@ -130,11 +241,11 @@ final class NotchController {
     }
 }
 
-// MARK: - Global hotkey ⌃⌥T
+// MARK: - Global hotkeys (⌃⌥T and ⌘⌥T)
 
 enum Hotkey {
     static var handler: (() -> Void)?
-    private static var ref: EventHotKeyRef?
+    private static var refs: [EventHotKeyRef] = []
 
     static func register(_ h: @escaping () -> Void) {
         handler = h
@@ -143,8 +254,17 @@ enum Hotkey {
             DispatchQueue.main.async { Hotkey.handler?() }
             return noErr
         }, 1, &spec, nil, nil)
-        let id = EventHotKeyID(signature: OSType(0x5455_434B), id: 1) // 'TUCK'
-        RegisterEventHotKey(UInt32(kVK_ANSI_T), UInt32(controlKey | optionKey), id, GetApplicationEventTarget(), 0, &ref)
+        let combos: [(UInt32, Int)] = [
+            (UInt32(controlKey | optionKey), 1), // ⌃⌥T
+            (UInt32(cmdKey | optionKey), 2),     // ⌘⌥T
+        ]
+        for (mods, idx) in combos {
+            var ref: EventHotKeyRef?
+            let id = EventHotKeyID(signature: OSType(0x5455_434B), id: UInt32(idx)) // 'TUCK'
+            if RegisterEventHotKey(UInt32(kVK_ANSI_T), mods, id, GetApplicationEventTarget(), 0, &ref) == noErr, let ref {
+                refs.append(ref)
+            }
+        }
     }
 }
 
